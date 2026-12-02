@@ -1,0 +1,39 @@
+# Runs the whole stack with one command:  docker compose up --build
+#
+# Every value below can be overridden through environment variables or a
+# git-ignored .env file (see .env.example). The defaults are development-only
+# values, not real secrets.
+name: mini-social-network
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build: .
+    environment:
+      # The app reaches PostgreSQL by its Compose service name, not localhost.
+      DB_HOST: db
+      DB_USERNAME: ${POSTGRES_USER:-postgres}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "${API_PORT:-3000}:3000"
+    volumes:
+      # Mount the code so changes apply without rebuilding the image.
+      - .:/rails
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pg_data:

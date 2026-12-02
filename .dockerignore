@@ -1,0 +1,16 @@
+# Files that are never copied into the Docker image.
+/.git/
+/.gitignore
+/.gitattributes
+
+# Environment files may contain real secrets.
+/.env*
+
+# Logs, temp files and local tool output.
+/log/*
+/tmp/*
+!/log/.keep
+!/tmp/.keep
+
+# Not part of the application.
+*.pdf
