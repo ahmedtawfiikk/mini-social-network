@@ -1,0 +1,12 @@
+# See https://git-scm.com/docs/gitattributes for more about git attribute files.
+
+# Always use Unix (LF) line endings, also on Windows checkouts.
+# The code runs inside a Linux container, where Windows (CRLF) line endings
+# break shell and Ruby scripts such as bin/rails.
+* text=auto eol=lf
+
+# Mark the database schema as having been generated.
+db/schema.rb linguist-generated
+
+# Mark any vendored files as having been vendored.
+vendor/* linguist-vendored

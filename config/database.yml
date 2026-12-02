@@ -1,0 +1,27 @@
+# PostgreSQL connection settings.
+#
+# Every connection detail and secret comes from environment variables, never
+# from this file. docker-compose.yml sets them for the app container; the
+# variables and their defaults are listed in .env.example.
+default: &default
+  adapter: postgresql
+  encoding: unicode
+  host: <%= ENV.fetch("DB_HOST", "localhost") %>
+  port: <%= ENV.fetch("DB_PORT", 5432) %>
+  username: <%= ENV.fetch("DB_USERNAME", "postgres") %>
+  password: <%= ENV["DB_PASSWORD"] %>
+  # For details on connection pooling, see Rails configuration guide
+  # https://guides.rubyonrails.org/configuring.html#database-pooling
+  max_connections: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
+
+development:
+  <<: *default
+  database: <%= ENV.fetch("DB_NAME", "mini_social_network_development") %>
+
+test:
+  <<: *default
+  database: mini_social_network_test
+
+production:
+  <<: *default
+  database: <%= ENV.fetch("DB_NAME", "mini_social_network_production") %>
