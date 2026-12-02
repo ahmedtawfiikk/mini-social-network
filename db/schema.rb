@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_02_100300) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_02_100500) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
 
@@ -22,6 +22,28 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_100300) do
     t.datetime "updated_at", null: false
     t.index ["post_id", "created_at"], name: "index_comments_on_post_id_and_created_at"
     t.index ["user_id"], name: "index_comments_on_user_id"
+  end
+
+  create_table "friend_requests", force: :cascade do |t|
+    t.bigint "sender_id", null: false
+    t.bigint "receiver_id", null: false
+    t.integer "status", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index "LEAST(sender_id, receiver_id), GREATEST(sender_id, receiver_id)", name: "index_friend_requests_one_pending_per_pair", unique: true, where: "(status = 0)"
+    t.index ["receiver_id", "status"], name: "index_friend_requests_on_receiver_id_and_status"
+    t.index ["sender_id", "status"], name: "index_friend_requests_on_sender_id_and_status"
+    t.check_constraint "sender_id <> receiver_id", name: "friend_requests_not_to_self"
+  end
+
+  create_table "friendships", force: :cascade do |t|
+    t.bigint "user_id", null: false
+    t.bigint "friend_id", null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["friend_id"], name: "index_friendships_on_friend_id"
+    t.index ["user_id", "friend_id"], name: "index_friendships_on_user_id_and_friend_id", unique: true
+    t.check_constraint "user_id <> friend_id", name: "friendships_not_with_self"
   end
 
   create_table "posts", force: :cascade do |t|
@@ -52,6 +74,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_02_100300) do
 
   add_foreign_key "comments", "posts"
   add_foreign_key "comments", "users"
+  add_foreign_key "friend_requests", "users", column: "receiver_id"
+  add_foreign_key "friend_requests", "users", column: "sender_id"
+  add_foreign_key "friendships", "users"
+  add_foreign_key "friendships", "users", column: "friend_id"
   add_foreign_key "posts", "users"
   add_foreign_key "sessions", "users"
 end
