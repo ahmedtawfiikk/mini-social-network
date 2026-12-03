@@ -31,4 +31,9 @@ class User < ApplicationRecord
   # has_secure_password already requires a password on create and limits it
   # to 72 bytes (bcrypt's maximum). allow_nil lets other updates skip it.
   validates :password, length: { minimum: 8 }, allow_nil: true
+
+  # True when the two users are friends (there is a friendship row).
+  def friends_with?(other_user)
+    friendships.exists?(friend_id: other_user.id)
+  end
 end

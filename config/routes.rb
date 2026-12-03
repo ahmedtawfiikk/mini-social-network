@@ -8,6 +8,10 @@ Rails.application.routes.draw do
       resources :users, only: %i[create]          # POST   /api/v1/users    sign up
       resource :session, only: %i[create destroy] # POST   /api/v1/session  sign in
                                                   # DELETE /api/v1/session  sign out
+
+      resources :posts, only: %i[create] do        # POST /api/v1/posts
+        resources :comments, only: %i[create]      # POST /api/v1/posts/:post_id/comments
+      end
     end
   end
 end
