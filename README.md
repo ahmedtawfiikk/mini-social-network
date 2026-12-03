@@ -4,7 +4,7 @@ A Dockerized **Rails 8 API-only** backend for a small Facebook-like social netwo
 users sign up, post, comment, send friend requests and read a feed of their friends' posts.
 There is no frontend; use the Postman collection, Insomnia or curl.
 
-> **Status:** project setup, the database and authentication (sign up, sign in, sign out) are done.
+> **Status:** project setup, the database, authentication (sign up, sign in, sign out), posts and comments are done.
 > The other endpoints, seeded accounts and the Postman collection come next.
 
 **Stack:** Ruby 3.4 · Rails 8.1 (API-only) · PostgreSQL 17 · Docker Compose
@@ -191,8 +191,9 @@ Both rows are created together, inside one database transaction, when a request 
 | Base URL | `http://localhost:3000/api/v1` |
 | Format | JSON in, JSON out (`Content-Type: application/json`) |
 | Authentication | `Authorization: Bearer <token>` on every endpoint except sign up and sign in |
+| Authorization | Pundit policies in `app/policies` decide what a signed-in user may do. A refused action returns `403`. |
 | Response shape | Every response goes through a serializer (`jsonapi-serializer`), so bodies follow the [JSON:API](https://jsonapi.org) format: `data`, `included`. IDs are strings. |
-| Related records | Sent in the top-level `included` array (e.g. the user of a new session) |
+| Related records | Sent in the top-level `included` array (e.g. the user of a new session, the author of a post or comment) |
 | Errors | Every error response uses the same shape (see below), produced by an `ErrorSerializer` |
 
 **Error shape**
@@ -216,10 +217,11 @@ Both rows are created together, inside one database transaction, when a request 
 
 | Status | When |
 |---|---|
-| `201 Created` | Account or session created |
+| `201 Created` | Account, session, post or comment created |
 | `204 No Content` | Signed out |
 | `400 Bad Request` | Required body key missing (e.g. no `"user"` object), or the body is not valid JSON |
 | `401 Unauthorized` | No token, unknown token, signed-out token, or wrong email/password |
+| `403 Forbidden` | Signed in, but a policy does not allow the action (e.g. commenting on a stranger's post) |
 | `404 Not Found` | The record in the URL does not exist |
 | `422 Unprocessable Content` | Validation failure |
 
@@ -230,6 +232,8 @@ Both rows are created together, inside one database transaction, when a request 
 | 1 | Sign up | `POST` | `/users` | public |
 | 2 | Sign in | `POST` | `/session` | public |
 | 3 | Sign out | `DELETE` | `/session` | token |
+| 4 | Create a post | `POST` | `/posts` | token |
+| 5 | Comment on a post | `POST` | `/posts/:post_id/comments` | token |
 
 All paths are relative to `/api/v1`.
 
@@ -288,6 +292,66 @@ Deletes the session that belongs to the token in the `Authorization` header. Oth
 
 `204 No Content`. Errors: `401` missing or already-invalid token. Using the same token afterwards returns `401`.
 
+#### 4. Create a post: `POST /posts`
+
+Body:
+
+```json
+{ "post": { "body": "Hello from Sara!" } }
+```
+
+`201 Created`: the new post, with its author in `included`. The author is **always the signed-in user**; a `user_id` in the body is ignored.
+
+```json
+{
+  "data": {
+    "id": "21",
+    "type": "post",
+    "attributes": { "body": "Hello from Sara!", "created_at": "2026-12-03T09:00:00.000Z", "updated_at": "2026-12-03T09:00:00.000Z" },
+    "relationships": { "user": { "data": { "id": "6", "type": "user" } } }
+  },
+  "included": [
+    { "id": "6", "type": "user", "attributes": { "name": "Sara Ali", "email": "sara@example.com", "created_at": "..." } }
+  ]
+}
+```
+
+Errors: `400` no `post` object · `401` · `422` blank body or longer than 5000 characters.
+
+#### 5. Comment on a post: `POST /posts/:post_id/comments`
+
+Body:
+
+```json
+{ "comment": { "body": "Nice post!" } }
+```
+
+Allowed only on **your own posts** or **a friend's posts**. The author is always the signed-in user.
+
+`201 Created`: the new comment, with its author in `included`.
+
+```json
+{
+  "data": {
+    "id": "40",
+    "type": "comment",
+    "attributes": { "body": "Nice post!", "created_at": "2026-12-03T09:05:00.000Z", "updated_at": "2026-12-03T09:05:00.000Z" },
+    "relationships": {
+      "post": { "data": { "id": "21", "type": "post" } },
+      "user": { "data": { "id": "7", "type": "user" } }
+    }
+  },
+  "included": [
+    { "id": "7", "type": "user", "attributes": { "name": "Omar Hassan", "email": "omar@example.com", "created_at": "..." } }
+  ]
+}
+```
+
+Errors: `400` no `comment` object · `401` · `403` the post's author is not you and not your friend · `404` post not found · `422` blank body or longer than 1000 characters.
+
+The checks run in this order: signed in (`401`) → post exists (`404`) → `CommentPolicy` allows it (`403`) → body shape (`400`) → validations (`422`).
+So someone who may not comment gets `403`, whatever body they sent.
+
 ---
 
 ## Design decisions
@@ -305,3 +369,8 @@ Deletes the session that belongs to the token in the `Authorization` header. Oth
 | Errors | One JSON:API-style `errors` array, rendered by `ErrorSerializer`, set up once in `ApplicationController` | `{ "error": "..." }` strings per controller | Every endpoint answers the same way, and the requirement says every JSON response goes through a serializer. |
 | User search | `pg_trgm` GIN indexes on `name` and `email` | Plain `ILIKE` with no index | A normal B-tree index cannot help `ILIKE '%text%'`; a trigram index can. |
 | Database rules | Enforced twice: model validations (clear error messages) and database constraints (`NOT NULL`, foreign keys, unique indexes, checks) | Validations only | Constraints still hold if two requests arrive at once or data is written outside the models. |
+| Authorization | Pundit policies, deny by default (`ApplicationPolicy` returns `false` for everything) | Checks written inside each controller | The requirements ask for Pundit. Every rule lives in one place per model (`PostPolicy`, `CommentPolicy`), and a new action is refused until a rule allows it. |
+| Forgotten authorization | An `after_action` raises if an action neither calls `authorize` nor `policy_scope` | Trust each controller to remember | A missing check fails loudly in development instead of silently letting requests through. Sign up, sign in and sign out opt out explicitly. |
+| Post / comment author | Always `current_user`, set by the controller; strong params accept only `body` | Accept `user_id` from the body | A client cannot post or comment as someone else. |
+| Policy before body | The comment policy runs before the body is read | Validate the body first | A user who may not comment gets `403` whatever they send, so the error never hints at what a valid body looks like. |
+| 403 messages | One message per policy rule in `config/locales/en.yml` | One generic "Forbidden" | The client gets a clear reason ("You can only comment on your own posts or a friend's posts"). |
