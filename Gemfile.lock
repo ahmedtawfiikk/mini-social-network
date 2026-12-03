@@ -166,6 +166,8 @@ GEM
     prism (2.1.0-x86_64-linux-musl)
     puma (8.1.4)
       nio4r (~> 2.0)
+    pundit (2.5.2)
+      activesupport (>= 3.0.0)
     racc (1.8.1)
     rack (3.2.9)
     rack-session (2.1.2)
@@ -250,6 +252,7 @@ DEPENDENCIES
   jsonapi-serializer (~> 2.2)
   pg (~> 1.1)
   puma (>= 5.0)
+  pundit (~> 2.5)
   rails (~> 8.1.4, >= 8.1.4.1)
   tzinfo-data
 

@@ -13,6 +13,9 @@ gem "bcrypt", "~> 3.1.7"
 # Every JSON response is built by a serializer [https://github.com/jsonapi-serializer/jsonapi-serializer]
 gem "jsonapi-serializer", "~> 2.2"
 
+# Authorization: policies decide who may read or change what [https://github.com/varvet/pundit]
+gem "pundit", "~> 2.5"
+
 # Windows does not include zoneinfo files, so bundle the tzinfo-data gem
 gem "tzinfo-data", platforms: %i[ windows jruby ]
 
