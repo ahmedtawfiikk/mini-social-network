@@ -1,5 +1,7 @@
 class Api::V1::UsersController < ApplicationController
   allow_unauthenticated_access only: :create
+  # Anyone may sign up, so there is no policy to ask.
+  skip_pundit_authorization only: :create
 
   # POST /api/v1/users — sign up
   def create

@@ -1,5 +1,8 @@
 class Api::V1::SessionsController < ApplicationController
   allow_unauthenticated_access only: :create
+  # Signing in is authentication, not authorization. Signing out only ever
+  # deletes the caller's own session (the one its token belongs to).
+  skip_pundit_authorization
 
   # POST /api/v1/session — sign in
   def create
