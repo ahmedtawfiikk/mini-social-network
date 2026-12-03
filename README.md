@@ -4,8 +4,8 @@ A Dockerized **Rails 8 API-only** backend for a small Facebook-like social netwo
 users sign up, post, comment, send friend requests and read a feed of their friends' posts.
 There is no frontend; use the Postman collection, Insomnia or curl.
 
-> **Status:** project setup and the database are done: Docker Compose, the PostgreSQL tables with their
-> constraints and indexes, and the models. The endpoints, seeded accounts and the Postman collection come next.
+> **Status:** project setup, the database and authentication (sign up, sign in, sign out) are done.
+> The other endpoints, seeded accounts and the Postman collection come next.
 
 **Stack:** Ruby 3.4 · Rails 8.1 (API-only) · PostgreSQL 17 · Docker Compose
 
@@ -182,6 +182,114 @@ Both rows are created together, inside one database transaction, when a request 
 
 ---
 
+## API
+
+### Conventions
+
+| Topic | Rule |
+|---|---|
+| Base URL | `http://localhost:3000/api/v1` |
+| Format | JSON in, JSON out (`Content-Type: application/json`) |
+| Authentication | `Authorization: Bearer <token>` on every endpoint except sign up and sign in |
+| Response shape | Every response goes through a serializer (`jsonapi-serializer`), so bodies follow the [JSON:API](https://jsonapi.org) format: `data`, `included`. IDs are strings. |
+| Related records | Sent in the top-level `included` array (e.g. the user of a new session) |
+| Errors | Every error response uses the same shape (see below), produced by an `ErrorSerializer` |
+
+**Error shape**
+
+```json
+{
+  "errors": [
+    {
+      "status": "422",
+      "title": "Unprocessable Content",
+      "detail": "Email has already been taken",
+      "source": { "pointer": "/data/attributes/email" }
+    }
+  ]
+}
+```
+
+`source` appears only for validation errors on a specific field. A request with several problems gets one error object per problem.
+
+**Status codes**
+
+| Status | When |
+|---|---|
+| `201 Created` | Account or session created |
+| `204 No Content` | Signed out |
+| `400 Bad Request` | Required body key missing (e.g. no `"user"` object), or the body is not valid JSON |
+| `401 Unauthorized` | No token, unknown token, signed-out token, or wrong email/password |
+| `404 Not Found` | The record in the URL does not exist |
+| `422 Unprocessable Content` | Validation failure |
+
+### Endpoints
+
+| # | Requirement | Method | Path | Auth |
+|---|---|---|---|---|
+| 1 | Sign up | `POST` | `/users` | public |
+| 2 | Sign in | `POST` | `/session` | public |
+| 3 | Sign out | `DELETE` | `/session` | token |
+
+All paths are relative to `/api/v1`.
+
+#### 1. Sign up: `POST /users`
+
+Body:
+
+```json
+{ "user": { "name": "Sara Ali", "email": "sara@example.com", "password": "password123" } }
+```
+
+`201 Created`: the new user (sign in afterwards to get a token). Any other field sent is ignored.
+
+```json
+{
+  "data": {
+    "id": "6",
+    "type": "user",
+    "attributes": { "name": "Sara Ali", "email": "sara@example.com", "created_at": "2026-12-02T10:00:00.000Z" }
+  }
+}
+```
+
+Errors: `400` no `user` object · `422` blank name, invalid or taken email, password missing or shorter than 8 characters (one error object per problem).
+
+#### 2. Sign in: `POST /session`
+
+Body:
+
+```json
+{ "email": "sara@example.com", "password": "password123" }
+```
+
+`201 Created`: a new session. `token` is shown **only in this response**; send it as `Authorization: Bearer <token>`.
+Each sign-in creates its own session, so several devices can be signed in at once.
+
+```json
+{
+  "data": {
+    "id": "12",
+    "type": "session",
+    "attributes": { "token": "q3Xv9...", "created_at": "2026-12-02T10:01:00.000Z" },
+    "relationships": { "user": { "data": { "id": "6", "type": "user" } } }
+  },
+  "included": [
+    { "id": "6", "type": "user", "attributes": { "name": "Sara Ali", "email": "sara@example.com", "created_at": "..." } }
+  ]
+}
+```
+
+Errors: `401` wrong email or password (the message does not say which one was wrong).
+
+#### 3. Sign out: `DELETE /session`
+
+Deletes the session that belongs to the token in the `Authorization` header. Other devices stay signed in.
+
+`204 No Content`. Errors: `401` missing or already-invalid token. Using the same token afterwards returns `401`.
+
+---
+
 ## Design decisions
 
 | Topic | Chosen | Alternatives considered | Why |
@@ -189,6 +297,11 @@ Both rows are created together, inside one database transaction, when a request 
 | Friendships | `friend_requests` (history + status) **and** `friendships` (two rows per pair) | Only `friend_requests` with `accepted` meaning friends; or one `friendships` row per pair | Two rows make "my friends" a plain `WHERE user_id = me`, so the feed query and the "are we friends?" check stay simple and indexed. The cost is two rows per friendship, written together in one transaction. |
 | One pending request per pair | Unique partial index on `LEAST/GREATEST` of the two ids, `WHERE status = 0` | Model validation only | Validations can lose a race (two requests at the same moment). The database index cannot. |
 | Status column | Integer Rails enum | PostgreSQL native enum, string column | Same approach as the primer; small and indexable; readable in Ruby (`request.pending?`). |
-| Sign-in tokens | Only a SHA-256 digest of each token is stored in `sessions` | Store the raw token | A database leak does not leak usable tokens. |
+| Sign-in token | Random token; only its SHA-256 digest is stored in `sessions` | JWT with a denylist; storing the raw token | Sign out simply deletes the row, so the old token stops working immediately. A JWT is valid until it expires, so sign-out would need a denylist table anyway. Hashing the token means a database leak does not leak usable tokens. SHA-256 (not bcrypt) is enough because the token is long and random, and it lets us look the token up directly. |
+| Passwords | `has_secure_password` (bcrypt) | Hand-rolled hashing | bcrypt is slow on purpose and salted; Rails' built-in is well tested. |
+| Sign-up response | The new user only; the client signs in next | Return a token too (sign up = signed in) | Keeps "create an account" and "create a session" as two separate actions, as the requirements list them. |
+| Token lifetime | No expiry; a token works until sign out | `expires_at` column (e.g. 30 days) | Not required. Sign out already revokes a token immediately. Expiry is a possible improvement. |
+| Serializer | `jsonapi-serializer` | `alba`, `blueprinter` | Used in the primer. JSON:API gives a standard shape for data, related records (`included`) and errors. |
+| Errors | One JSON:API-style `errors` array, rendered by `ErrorSerializer`, set up once in `ApplicationController` | `{ "error": "..." }` strings per controller | Every endpoint answers the same way, and the requirement says every JSON response goes through a serializer. |
 | User search | `pg_trgm` GIN indexes on `name` and `email` | Plain `ILIKE` with no index | A normal B-tree index cannot help `ILIKE '%text%'`; a trigram index can. |
 | Database rules | Enforced twice: model validations (clear error messages) and database constraints (`NOT NULL`, foreign keys, unique indexes, checks) | Validations only | Constraints still hold if two requests arrive at once or data is written outside the models. |
