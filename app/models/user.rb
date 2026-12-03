@@ -1,4 +1,8 @@
 class User < ApplicationRecord
+  # Adds password / password confirmation, stores a bcrypt hash in
+  # password_digest, and gives us User.authenticate_by(email:, password:).
+  has_secure_password
+
   has_many :sessions, dependent: :destroy
   has_many :posts, dependent: :destroy
   has_many :comments, dependent: :destroy
@@ -24,4 +28,7 @@ class User < ApplicationRecord
                     length: { maximum: 255 },
                     format: { with: URI::MailTo::EMAIL_REGEXP },
                     uniqueness: true
+  # has_secure_password already requires a password on create and limits it
+  # to 72 bytes (bcrypt's maximum). allow_nil lets other updates skip it.
+  validates :password, length: { minimum: 8 }, allow_nil: true
 end
