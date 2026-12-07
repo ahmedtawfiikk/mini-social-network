@@ -16,6 +16,9 @@ gem "jsonapi-serializer", "~> 2.2"
 # Authorization: policies decide who may read or change what [https://github.com/varvet/pundit]
 gem "pundit", "~> 2.5"
 
+# Sign-in tokens: JSON Web Tokens (JWT) [https://github.com/jwt/ruby-jwt]
+gem "jwt", "~> 3.1"
+
 # Windows does not include zoneinfo files, so bundle the tzinfo-data gem
 gem "tzinfo-data", platforms: %i[ windows jruby ]
 
