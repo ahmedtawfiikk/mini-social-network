@@ -4,7 +4,7 @@ A Dockerized **Rails 8 API-only** backend for a small Facebook-like social netwo
 users sign up, post, comment, send friend requests and read a feed of their friends' posts.
 There is no frontend; use the Postman collection, Insomnia or curl.
 
-> **Status:** project setup, the database, authentication (sign up, sign in, sign out), posts and comments are done.
+> **Status:** project setup, the database, authentication (sign up, sign in, sign out), posts, comments and friend requests are done.
 > The other endpoints, seeded accounts and the Postman collection come next.
 
 **Stack:** Ruby 3.4 · Rails 8.1 (API-only) · PostgreSQL 17 · Docker Compose
@@ -198,7 +198,8 @@ Both rows are created together, inside one database transaction, when a request 
 
 | Status | When |
 |---|---|
-| `201 Created` | Account created, signed in (token issued), post or comment created |
+| `200 OK` | Request succeeded (lists, accepting or rejecting a friend request) |
+| `201 Created` | Account created, signed in (token issued), post, comment or friend request created |
 | `204 No Content` | Signed out |
 | `400 Bad Request` | Required body key missing (e.g. no `"user"` object), or the body is not valid JSON |
 | `401 Unauthorized` | No token, invalid, changed or expired token, or wrong email/password |
@@ -215,6 +216,11 @@ Both rows are created together, inside one database transaction, when a request 
 | 3 | Sign out | `DELETE` | `/session` | token |
 | 4 | Create a post | `POST` | `/posts` | token |
 | 5 | Comment on a post | `POST` | `/posts/:post_id/comments` | token |
+| 6 | Send a friend request | `POST` | `/friend_requests` | token |
+| 6a | Accept a request | `PATCH` | `/friend_requests/:id/accept` | token |
+| 6b | Reject a request | `PATCH` | `/friend_requests/:id/reject` | token |
+| 6c | Incoming pending requests | `GET` | `/friend_requests/incoming` | token |
+| 6c | Outgoing pending requests | `GET` | `/friend_requests/outgoing` | token |
 
 All paths are relative to `/api/v1`.
 
@@ -334,6 +340,61 @@ Errors: `400` no `comment` object · `401` · `403` the post's author is not you
 The checks run in this order: signed in (`401`) → post exists (`404`) → `CommentPolicy` allows it (`403`) → body shape (`400`) → validations (`422`).
 So someone who may not comment gets `403`, whatever body they sent.
 
+#### 6. Send a friend request: `POST /friend_requests`
+
+Body:
+
+```json
+{ "friend_request": { "receiver_id": 7 } }
+```
+
+`201 Created`: the new request, with sender and receiver in `included`.
+
+```json
+{
+  "data": {
+    "id": "15",
+    "type": "friend_request",
+    "attributes": { "status": "pending", "created_at": "2026-12-07T10:00:00.000Z", "updated_at": "2026-12-07T10:00:00.000Z" },
+    "relationships": {
+      "sender": { "data": { "id": "6", "type": "user" } },
+      "receiver": { "data": { "id": "7", "type": "user" } }
+    }
+  },
+  "included": [
+    { "id": "6", "type": "user", "attributes": { "name": "Sara Ali", "email": "sara@example.com", "created_at": "..." } },
+    { "id": "7", "type": "user", "attributes": { "name": "Omar Hassan", "email": "omar@example.com", "created_at": "..." } }
+  ]
+}
+```
+
+Errors: `400` no `friend_request` object · `401` · `422` with a clear message when:
+
+| Case | Message |
+|---|---|
+| The receiver does not exist | `Receiver must exist` |
+| The receiver is you | `You can't send a friend request to yourself` |
+| You are already friends | `You are already friends with this user` |
+| A request between you two is pending, sent by either of you | `A pending friend request already exists between you and this user` |
+
+#### 6a / 6b. Accept or reject: `PATCH /friend_requests/:id/accept` · `PATCH /friend_requests/:id/reject`
+
+No body. Only the **receiver** may accept or reject.
+
+- Accept sets `status` to `accepted` and makes the two users friends (both `friendships` rows), all in one transaction.
+- Reject sets `status` to `rejected`. The request is kept as history, and the sender may send a new one later.
+
+`200 OK`: the updated request (same shape as above).
+
+Errors: `401` · `403` you are the sender · `404` no such request, or you are neither its sender nor its receiver · `422` the request is no longer pending (already accepted or rejected).
+
+#### 6c. Pending requests: `GET /friend_requests/incoming` · `GET /friend_requests/outgoing`
+
+`200 OK`: a list of your **pending** requests, newest first, with senders and receivers in `included`.
+`incoming` = sent to you, `outgoing` = sent by you. Not paginated: a user only has a few pending requests.
+
+Errors: `401`.
+
 ---
 
 ## Design decisions
@@ -357,3 +418,9 @@ So someone who may not comment gets `403`, whatever body they sent.
 | Post / comment author | Always `current_user`, set by the controller; strong params accept only `body` | Accept `user_id` from the body | A client cannot post or comment as someone else. |
 | Policy before body | The comment policy runs before the body is read | Validate the body first | A user who may not comment gets `403` whatever they send, so the error never hints at what a valid body looks like. |
 | 403 messages | One message per policy rule in `config/locales/en.yml` | One generic "Forbidden" | The client gets a clear reason ("You can only comment on your own posts or a friend's posts"). |
+| Friend request logic | In the `FriendRequest` model: validations for the sending rules, and `accept!` / `reject!` methods | Service objects (`FriendRequests::Send`, `Accept`, `Reject`) | Simplest option: the rules are normal validations (the same `422` error shape as sign up), and accepting is one small method. The controller only asks Pundit, calls the model and renders. |
+| Who may accept or reject | `FriendRequestPolicy`: only the receiver (`403` for the sender) | A check inside the model | Who may act is authorization, so it belongs to Pundit; the model only holds the business rules. |
+| Requests of other users | `policy_scope` limits lookups to requests you sent or received, so any other id is `404` | `403 Forbidden` | A `403` would tell an outsider that the request exists. |
+| Accepting | `with_lock`: one transaction that locks the request row, then sets the status and creates both friendship rows | Separate saves, no lock | All three writes succeed or none do, and two accept clicks at the same moment cannot both create the friendship. |
+| Sending twice at the same moment | Validations check first; the unique pending-per-pair index stops a second request that slipped past, and the controller turns that into a `422` | Validations only | The database index cannot be raced. |
+| Rejected requests | Kept with status `rejected`; a new request may be sent later | Delete the row; block the sender forever | Keeps history, and the requirements do not say a rejection is final. |
