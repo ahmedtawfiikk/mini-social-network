@@ -1,7 +1,7 @@
 class Api::V1::SessionsController < ApplicationController
   allow_unauthenticated_access only: :create
-  # Signing in is authentication, not authorization. Signing out only ever
-  # deletes the caller's own session (the one its token belongs to).
+  # Signing in and out is authentication, not authorization: there is no
+  # policy to ask.
   skip_pundit_authorization
 
   # POST /api/v1/session — sign in
@@ -11,13 +11,17 @@ class Api::V1::SessionsController < ApplicationController
     user = User.authenticate_by(email: params[:email].to_s, password: params[:password].to_s)
     return render_error(:unauthorized, "Invalid email or password") unless user
 
-    new_session = user.sessions.create!
-    render json: SessionSerializer.new(new_session, include: [ :user ]).serializable_hash, status: :created
+    # The user goes through UserSerializer; the token and its expiry go in "meta".
+    meta = { token: JsonWebToken.encode(user), expires_in: JsonWebToken::LIFETIME.to_i }
+    render json: UserSerializer.new(user, meta: meta).serializable_hash, status: :created
   end
 
-  # DELETE /api/v1/session — sign out (this device only)
+  # DELETE /api/v1/session — sign out
+  #
+  # A JWT is not stored on the server, so there is nothing to delete here:
+  # the client signs out by throwing its token away. The token itself keeps
+  # working until it expires (see JsonWebToken::LIFETIME).
   def destroy
-    current_session.destroy!
     head :no_content
   end
 end

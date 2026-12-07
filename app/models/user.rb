@@ -3,7 +3,6 @@ class User < ApplicationRecord
   # password_digest, and gives us User.authenticate_by(email:, password:).
   has_secure_password
 
-  has_many :sessions, dependent: :destroy
   has_many :posts, dependent: :destroy
   has_many :comments, dependent: :destroy
 
