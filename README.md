@@ -43,7 +43,6 @@ To override a value, copy `.env.example` to `.env` (git-ignored) and edit it.
 
 ```mermaid
 erDiagram
-    users ||--o{ sessions : "signs in with"
     users ||--o{ posts : "writes"
     users ||--o{ comments : "writes"
     posts ||--o{ comments : "has"
@@ -57,13 +56,6 @@ erDiagram
         string name "NOT NULL"
         string email "NOT NULL, UNIQUE, stored lower-case"
         string password_digest "NOT NULL, bcrypt hash"
-        datetime created_at
-        datetime updated_at
-    }
-    sessions {
-        bigint id PK
-        bigint user_id FK "NOT NULL"
-        string token_digest "NOT NULL, UNIQUE, SHA-256 of the token"
         datetime created_at
         datetime updated_at
     }
@@ -112,17 +104,6 @@ erDiagram
 | `created_at`, `updated_at` | datetime | `NOT NULL` |
 
 Indexes: unique `(email)` · GIN trigram indexes on `name` and `email` (`pg_trgm`) for the partial, case-insensitive user search.
-
-**`sessions`** — one row per signed-in device / token
-
-| Column | Type | Rules |
-|---|---|---|
-| `id` | bigint | primary key |
-| `user_id` | bigint | `NOT NULL`, foreign key → `users` |
-| `token_digest` | string | `NOT NULL`, unique; SHA-256 of the token (the raw token is never stored) |
-| `created_at`, `updated_at` | datetime | `NOT NULL` |
-
-Indexes: `(user_id)` · unique `(token_digest)`.
 
 **`posts`**
 
@@ -190,10 +171,10 @@ Both rows are created together, inside one database transaction, when a request 
 |---|---|
 | Base URL | `http://localhost:3000/api/v1` |
 | Format | JSON in, JSON out (`Content-Type: application/json`) |
-| Authentication | `Authorization: Bearer <token>` on every endpoint except sign up and sign in |
+| Authentication | `Authorization: Bearer <JWT>` on every endpoint except sign up and sign in. Get the JWT from sign in. |
 | Authorization | Pundit policies in `app/policies` decide what a signed-in user may do. A refused action returns `403`. |
 | Response shape | Every response goes through a serializer (`jsonapi-serializer`), so bodies follow the [JSON:API](https://jsonapi.org) format: `data`, `included`. IDs are strings. |
-| Related records | Sent in the top-level `included` array (e.g. the user of a new session, the author of a post or comment) |
+| Related records | Sent in the top-level `included` array (e.g. the author of a post or comment) |
 | Errors | Every error response uses the same shape (see below), produced by an `ErrorSerializer` |
 
 **Error shape**
@@ -217,10 +198,10 @@ Both rows are created together, inside one database transaction, when a request 
 
 | Status | When |
 |---|---|
-| `201 Created` | Account, session, post or comment created |
+| `201 Created` | Account created, signed in (token issued), post or comment created |
 | `204 No Content` | Signed out |
 | `400 Bad Request` | Required body key missing (e.g. no `"user"` object), or the body is not valid JSON |
-| `401 Unauthorized` | No token, unknown token, signed-out token, or wrong email/password |
+| `401 Unauthorized` | No token, invalid, changed or expired token, or wrong email/password |
 | `403 Forbidden` | Signed in, but a policy does not allow the action (e.g. commenting on a stranger's post) |
 | `404 Not Found` | The record in the URL does not exist |
 | `422 Unprocessable Content` | Validation failure |
@@ -267,20 +248,20 @@ Body:
 { "email": "sara@example.com", "password": "password123" }
 ```
 
-`201 Created`: a new session. `token` is shown **only in this response**; send it as `Authorization: Bearer <token>`.
-Each sign-in creates its own session, so several devices can be signed in at once.
+`201 Created`: the signed-in user in `data`, and a **JWT** in `meta.token`. Send it on every other request as `Authorization: Bearer <token>`.
+The token is valid for 24 hours (`meta.expires_in` is in seconds); after that, sign in again.
 
 ```json
 {
   "data": {
-    "id": "12",
-    "type": "session",
-    "attributes": { "token": "q3Xv9...", "created_at": "2026-12-02T10:01:00.000Z" },
-    "relationships": { "user": { "data": { "id": "6", "type": "user" } } }
+    "id": "6",
+    "type": "user",
+    "attributes": { "name": "Sara Ali", "email": "sara@example.com", "created_at": "2026-12-02T10:00:00.000Z" }
   },
-  "included": [
-    { "id": "6", "type": "user", "attributes": { "name": "Sara Ali", "email": "sara@example.com", "created_at": "..." } }
-  ]
+  "meta": {
+    "token": "eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjo2LCJleHAiOjE3OTY0MDAwMDB9.3q...",
+    "expires_in": 86400
+  }
 }
 ```
 
@@ -288,9 +269,10 @@ Errors: `401` wrong email or password (the message does not say which one was wr
 
 #### 3. Sign out: `DELETE /session`
 
-Deletes the session that belongs to the token in the `Authorization` header. Other devices stay signed in.
+`204 No Content`. The JWT is not stored on the server, so the client signs out by deleting its token.
+The token itself is not cancelled: it keeps working until it expires (24 hours after sign in).
 
-`204 No Content`. Errors: `401` missing or already-invalid token. Using the same token afterwards returns `401`.
+Errors: `401` missing, invalid or expired token.
 
 #### 4. Create a post: `POST /posts`
 
@@ -361,10 +343,11 @@ So someone who may not comment gets `403`, whatever body they sent.
 | Friendships | `friend_requests` (history + status) **and** `friendships` (two rows per pair) | Only `friend_requests` with `accepted` meaning friends; or one `friendships` row per pair | Two rows make "my friends" a plain `WHERE user_id = me`, so the feed query and the "are we friends?" check stay simple and indexed. The cost is two rows per friendship, written together in one transaction. |
 | One pending request per pair | Unique partial index on `LEAST/GREATEST` of the two ids, `WHERE status = 0` | Model validation only | Validations can lose a race (two requests at the same moment). The database index cannot. |
 | Status column | Integer Rails enum | PostgreSQL native enum, string column | Same approach as the primer; small and indexable; readable in Ruby (`request.pending?`). |
-| Sign-in token | Random token; only its SHA-256 digest is stored in `sessions` | JWT with a denylist; storing the raw token | Sign out simply deletes the row, so the old token stops working immediately. A JWT is valid until it expires, so sign-out would need a denylist table anyway. Hashing the token means a database leak does not leak usable tokens. SHA-256 (not bcrypt) is enough because the token is long and random, and it lets us look the token up directly. |
+| Sign-in token | JWT (`jwt` gem, HS256), holding the user id and an expiry; nothing is stored in the database | Random token stored in a `sessions` table; JWT with a denylist table | Simplest approach: no table and no database lookup for the token. The token is signed with the app's secret (`secret_key_base`, from the `SECRET_KEY_BASE` environment variable in production), so a client cannot change the user id inside it. Trade-off: sign out cannot cancel a token; it stays valid until it expires. |
 | Passwords | `has_secure_password` (bcrypt) | Hand-rolled hashing | bcrypt is slow on purpose and salted; Rails' built-in is well tested. |
-| Sign-up response | The new user only; the client signs in next | Return a token too (sign up = signed in) | Keeps "create an account" and "create a session" as two separate actions, as the requirements list them. |
-| Token lifetime | No expiry; a token works until sign out | `expires_at` column (e.g. 30 days) | Not required. Sign out already revokes a token immediately. Expiry is a possible improvement. |
+| Sign-up response | The new user only; the client signs in next | Return a token too (sign up = signed in) | Keeps "create an account" and "sign in" as two separate actions, as the requirements list them. |
+| Token lifetime | 24 hours (`JsonWebToken::LIFETIME`) | No expiry; a longer lifetime | Because a JWT cannot be cancelled, a short life limits how long a leaked token works. The user signs in again once a day. |
+| Sign-in response | User through `UserSerializer`, token and lifetime in JSON:API `meta` | A separate token object | The token is not a database record, so it goes in `meta`, the JSON:API place for extra data. |
 | Serializer | `jsonapi-serializer` | `alba`, `blueprinter` | Used in the primer. JSON:API gives a standard shape for data, related records (`included`) and errors. |
 | Errors | One JSON:API-style `errors` array, rendered by `ErrorSerializer`, set up once in `ApplicationController` | `{ "error": "..." }` strings per controller | Every endpoint answers the same way, and the requirement says every JSON response goes through a serializer. |
 | User search | `pg_trgm` GIN indexes on `name` and `email` | Plain `ILIKE` with no index | A normal B-tree index cannot help `ILIKE '%text%'`; a trigram index can. |
