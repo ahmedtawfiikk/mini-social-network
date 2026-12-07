@@ -4,5 +4,8 @@ en:
   # (see ErrorHandling#forbidden_message).
   pundit:
     default: "You are not allowed to do this"
+    friend_request_policy:
+      accept?: "Only the receiver can accept this friend request"
+      reject?: "Only the receiver can reject this friend request"
     comment_policy:
       create?: "You can only comment on your own posts or a friend's posts"

@@ -12,6 +12,17 @@ Rails.application.routes.draw do
       resources :posts, only: %i[create] do        # POST /api/v1/posts
         resources :comments, only: %i[create]      # POST /api/v1/posts/:post_id/comments
       end
+
+      resources :friend_requests, only: %i[create] do # POST /api/v1/friend_requests
+        collection do
+          get :incoming # GET   /api/v1/friend_requests/incoming
+          get :outgoing # GET   /api/v1/friend_requests/outgoing
+        end
+        member do
+          patch :accept # PATCH /api/v1/friend_requests/:id/accept
+          patch :reject # PATCH /api/v1/friend_requests/:id/reject
+        end
+      end
     end
   end
 end
